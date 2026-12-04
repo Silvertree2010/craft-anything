@@ -342,15 +342,17 @@ fn platform_at(data: &[u8], at: usize, resources: &[Resource]) -> Option<Texture
     let count = usize::try_from(c.i32("mip count").ok()?).ok().filter(|n| (1..=16).contains(n))?;
     let after = c.position();
     let (full_w, full_h) = (width.unsigned_abs(), height.unsigned_abs());
-    // Every way of writing the mips that fits is read; the first mip must also keep the texture's
-    // proportions. When ways that fit disagree, the texture isn't read rather than guessed.
+    // Every way of writing the mips that fits is read; the first mip must also be the full size
+    // halved the same number of times each way (each side at least 1). When ways that fit
+    // disagree, the texture isn't read rather than guessed.
+    let halved = |w: u32, h: u32| (0..32).any(|k| (full_w >> k).max(1) == w && (full_h >> k).max(1) == h);
     let mut fits: Vec<Vec<Mip>> = Vec::new();
     for bulk in [Bulk::CookedHeader, Bulk::Header, Bulk::CookedIndex, Bulk::Index] {
         let mut m = Cur::new(data.get(at..)?);
         m.take(after, "platform data").ok()?;
         let Some(mut mips) = mips_as(&mut m, count, bulk, resources) else { continue };
         let first = &mips[0];
-        if first.width > full_w || first.height > full_h || u64::from(first.width) * u64::from(full_h) != u64::from(first.height) * u64::from(full_w) {
+        if !halved(first.width, first.height) {
             continue;
         }
         for mip in &mut mips {
@@ -417,6 +419,8 @@ mod tests {
         };
         assert_eq!(file(MEMORY_MAPPED), "m.ubulk");
         assert_eq!(file(0x4000), "ubulk", "a payload kept twice isn't a memory-mapped one");
+        assert_eq!(file(0), "ubulk", "an ordinary separate payload is in the .ubulk");
+        assert_eq!(file(OPTIONAL), "uptnl");
     }
 
     #[test]
@@ -517,6 +521,25 @@ mod tests {
         let t = texture_unversioned(&d, &[Resource { offset: 0, size: 16, flags: 0 }]).unwrap();
         let MipData::Inline(s, n) = t.mips[0].data else { panic!("{:?}", t.mips[0]) };
         assert_eq!(&d[s..s + n], &[9; 16]);
+    }
+
+    #[test]
+    fn a_first_mip_halved_down_to_one_pixel_is_read() {
+        // An 8×4 texture whose one stored mip is 1×1: halved three times, the short side stops at 1.
+        let mut d = Vec::new();
+        for v in [8i32, 4, 1, 12] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(b"PF_B8G8R8A8\0");
+        for v in [0i32, 1, 0] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&[7; 4]);
+        for v in [1i32, 1, 1] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        let t = texture_unversioned(&d, &[Resource { offset: 0, size: 4, flags: 0 }]).unwrap();
+        assert_eq!((t.width, t.height, t.mips[0].width, t.mips[0].height), (8, 4, 1, 1));
     }
 
     #[test]
