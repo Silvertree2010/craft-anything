@@ -267,12 +267,15 @@ fn allow_run_for(caller: Caller, asked: bool) -> bool {
 pub fn interrupt_token() -> CancelToken {
     let token = CancelToken::default();
     let t = token.clone();
-    let _ = std::thread::Builder::new().name("ctrl-c-watch".into()).spawn(move || {
+    let watcher = std::thread::Builder::new().name("ctrl-c-watch".into()).spawn(move || {
         while !INTERRUPTED.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         t.cancel();
     });
+    if let Err(e) = watcher {
+        log::warn!("couldn't start the Ctrl-C watcher: {e}");
+    }
     token
 }
 
