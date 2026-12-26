@@ -238,7 +238,10 @@ pub(crate) fn refresh(session: &mut Session) {
     let Some(directory) = dir(session) else { return };
     let bytes = match std::fs::read(directory.join("state.json")) {
         Ok(bytes) => bytes,
-        Err(_) => {
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("investigation state could not be read (error kind: {:?})", e.kind());
+            }
             cache(session, Investigation::default());
             return;
         }
@@ -819,25 +822,42 @@ mod tests {
         let project = Project::create(&directory.path().join("path-marker-7f3a.cany"), "Test", Purpose::Education).unwrap();
         let state = project.root.join("investigation/state.json");
         session.project = Some(project);
-        let check = |session: &mut crate::Session| {
+        // Runs one entry point and returns the warnings about investigation state it emitted.
+        let run = |session: &mut crate::Session, refresh: bool| {
             WARNINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-            assert_eq!(super::load(session), super::Investigation::default());
-            super::refresh(session);
+            if refresh {
+                super::refresh(session);
+            } else {
+                assert_eq!(super::load(session), super::Investigation::default());
+            }
             let warnings = WARNINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            let expected: Vec<_> = warnings.iter().filter(|w| w.starts_with("investigation state ")).collect();
-            assert!(!expected.is_empty(), "{warnings:?}");
-            for w in expected {
-                assert!(!w.contains("path-marker-7f3a") && !w.contains("content-marker-91c2") && !w.contains(std::path::MAIN_SEPARATOR_STR), "{w}");
+            warnings.into_iter().filter(|w| w.starts_with("investigation state ")).collect::<Vec<_>>()
+        };
+        let check = |session: &mut crate::Session, refresh: bool, expected: Option<&str>| {
+            let warnings = run(session, refresh);
+            match expected {
+                Some(text) => {
+                    assert_eq!(warnings.len(), 1, "refresh={refresh}: {warnings:?}");
+                    assert!(warnings[0].starts_with(text), "refresh={refresh}: {warnings:?}");
+                    let w = &warnings[0];
+                    assert!(!w.contains("path-marker-7f3a") && !w.contains("content-marker-91c2") && !w.contains(std::path::MAIN_SEPARATOR_STR), "{w}");
+                }
+                None => assert!(warnings.is_empty(), "refresh={refresh}: {warnings:?}"),
             }
         };
-        // Parse failure: a data error whose serde message would echo the saved string.
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        std::fs::write(&state, br#""content-marker-91c2""#).unwrap();
-        check(&mut session);
-        // Read failure other than NotFound: the state path is a directory.
-        std::fs::remove_file(&state).unwrap();
-        std::fs::create_dir(&state).unwrap();
-        check(&mut session);
+        for refresh in [false, true] {
+            // Parse failure: a data error whose serde message would echo the saved string.
+            std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+            std::fs::write(&state, br#""content-marker-91c2""#).unwrap();
+            check(&mut session, refresh, Some("investigation state failed to parse"));
+            // Read failure other than NotFound: the state path is a directory.
+            std::fs::remove_file(&state).unwrap();
+            std::fs::create_dir(&state).unwrap();
+            check(&mut session, refresh, Some("investigation state could not be read"));
+            // NotFound stays silent.
+            std::fs::remove_dir(&state).unwrap();
+            check(&mut session, refresh, None);
+        }
     }
 
     #[test]
